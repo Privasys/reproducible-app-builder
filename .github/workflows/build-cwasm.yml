@@ -32,11 +32,18 @@ on:
         default: "48"
         type: string
 
+permissions:
+  packages: read
+  contents: read
+  # The run proves its build callbacks with its GitHub OIDC token.
+  id-token: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
+      CALLBACK_URL: ${{ inputs.callback_url }}
       # A .cwasm only loads on the wasmtime it was compiled with, so each
       # wasmtime line has its own builder image (see build-image.yml).
       WASMTIME_LINE: ${{ inputs.wasmtime || '47' }}
@@ -50,7 +57,9 @@ jobs:
 
       - name: Notify running
         run: |
-          curl -sf -X POST "${{ inputs.callback_url }}" \
+          AUD="${CALLBACK_URL%/api/v1/hooks/build}"; TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${AUD%/}" | jq -r .value) || TOKEN=""
+          curl -sf -X POST "$CALLBACK_URL" \
+            -H "Authorization: Bearer $TOKEN" \
             -H "Content-Type: application/json" \
             -d '{
               "build_id": "${{ inputs.build_id }}",
@@ -204,14 +213,18 @@ jobs:
           json.dump(payload, sys.stdout, ensure_ascii=False)
           " > /tmp/callback.json
           cat /tmp/callback.json
-          curl -sf -X POST "${{ inputs.callback_url }}" \
+          AUD="${CALLBACK_URL%/api/v1/hooks/build}"; TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${AUD%/}" | jq -r .value) || TOKEN=""
+          curl -sf -X POST "$CALLBACK_URL" \
+            -H "Authorization: Bearer $TOKEN" \
             -H "Content-Type: application/json" \
             -d @/tmp/callback.json
 
       - name: Notify failure
         if: failure()
         run: |
-          curl -sf -X POST "${{ inputs.callback_url }}" \
+          AUD="${CALLBACK_URL%/api/v1/hooks/build}"; TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${AUD%/}" | jq -r .value) || TOKEN=""
+          curl -sf -X POST "$CALLBACK_URL" \
+            -H "Authorization: Bearer $TOKEN" \
             -H "Content-Type: application/json" \
             -d '{
               "build_id": "${{ inputs.build_id }}",
