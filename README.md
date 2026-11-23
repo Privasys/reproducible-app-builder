@@ -24,6 +24,10 @@ Reproducible build pipeline for Privasys Enclave OS applications. Compiles adopt
    - Reports the result (hash, size, docs) back to the management service via callback
 4. The `.cwasm` artifact is stored as a GitHub Actions artifact with a 30-day retention
 
+## Build callbacks
+
+Every callback the workflows send to `callback_url` carries the run's GitHub Actions OIDC token as `Authorization: Bearer <token>`, requested with the job's `id-token: write` permission. Its audience is the control plane's URL (`callback_url` without its `/api/v1/hooks/build` path). The control plane accepts a build result only from a `workflow_dispatch` run of `build-container.yml` or `build-cwasm.yml` on `main` of this repository, and only from the run that first reported that build.
+
 ## Workflow inputs
 
 | Input | Description |
