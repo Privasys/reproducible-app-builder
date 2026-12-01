@@ -67,7 +67,7 @@ jobs:
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CLONE_TOKEN" | base64 -w0)"
           git -c http.extraHeader="$auth" clone --depth 1 --branch "$COMMIT" "https://github.com/$REPO.git" app 2>/dev/null \
           || { git -c http.extraHeader="$auth" clone "https://github.com/$REPO.git" app && git -C app checkout "$COMMIT"; }
-          if grep -rqsF "$CLONE_TOKEN" app/.git; then
+          if [ -n "$CLONE_TOKEN" ] && grep -rqsF "$CLONE_TOKEN" app/.git; then
             echo "::error::a credential was left in the clone"
             exit 1
           fi
