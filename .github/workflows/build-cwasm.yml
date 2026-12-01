@@ -4,8 +4,23 @@ name: Build .cwasm
 # served without JavaScript, and by default it names the BUILDER's commit
 # rather than the app's. Putting the app repo and commit here means anyone
 # following a "build run" link can see what was built before they read
-# anything else.
-run-name: "Build .cwasm: ${{ inputs.repo_url }}@${{ inputs.commit }} (wasmtime ${{ inputs.wasmtime || '47' }})"
+# anything else. (Expressions in the title are only displayed, never run.)
+run-name: "Build .cwasm: ${{ inputs.repo_url }}@${{ inputs.commit }} (wasmtime ${{ inputs.wasmtime }})"
+
+# Security review 2026-12-01: the adopter's build and the compile used to run
+# in one job, which held the run's GitHub OIDC token (the proof the control
+# plane accepts), and a path the adopter's build chose was pasted into shell
+# scripts on the runner. An adopter could run their own commands there and
+# report hand-made machine code as the build. Now:
+#
+#   check    validates every input and reports "running". No adopter code.
+#   build    builds the adopter's code. It may NOT obtain the OIDC token.
+#   compile  on a fresh runner that never ran adopter code: re-checks the
+#            .wasm, compiles it with the pinned builder, and alone reports
+#            the result (success or failure) to the control plane.
+#
+# Every value reaches a shell step as an environment variable, never pasted
+# into the script text.
 
 on:
   workflow_dispatch:
@@ -27,55 +42,65 @@ on:
         required: true
         type: string
       wasmtime:
-        description: "Wasmtime line (major version) of the runtime the .cwasm is for, e.g. 47 or 48"
-        required: false
-        default: "48"
+        description: "Wasmtime line (major version) of the runtime the .cwasm is for, e.g. 48"
+        required: true
         type: string
 
-permissions:
-  packages: read
-  contents: read
-  # The run proves its build callbacks with its GitHub OIDC token.
-  id-token: write
+# Nothing by default; each job names what it needs.
+permissions: {}
+
+env:
+  REPO: ${{ inputs.repo_url }}
+  COMMIT: ${{ inputs.commit }}
+  BUILD_ID: ${{ inputs.build_id }}
+  CALLBACK_URL: ${{ inputs.callback_url }}
+  WASMTIME_LINE: ${{ inputs.wasmtime }}
+  RUN_ID: ${{ github.run_id }}
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+  # Largest .wasm a build may hand to the compile job.
+  MAX_WASM_BYTES: "33554432"
 
 jobs:
-  build:
+  check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      CALLBACK_URL: ${{ inputs.callback_url }}
-      # A .cwasm only loads on the wasmtime it was compiled with, so each
-      # wasmtime line has its own builder image (see build-image.yml).
-      WASMTIME_LINE: ${{ inputs.wasmtime || '47' }}
+    timeout-minutes: 5
+    permissions:
+      id-token: write
     steps:
-      - name: Check the wasmtime line
+      - name: Check the inputs
         run: |
-          case "$WASMTIME_LINE" in
-            ""|*[!0-9]*) echo "::error::wasmtime must be a major version number, got '$WASMTIME_LINE'"; exit 1 ;;
-          esac
-          echo "BUILDER_TAG=ghcr.io/privasys/reproducible-app-builder:wasmtime-$WASMTIME_LINE" >> "$GITHUB_ENV"
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "repo_url must be owner/repo"
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || fail "commit must be a full lower-case SHA"
+          [[ "$BUILD_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "build_id must be a UUID"
+          [[ "$CALLBACK_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/api/v1/hooks/build$ ]] || fail "callback_url must be https://<host>/api/v1/hooks/build"
+          [[ "$WASMTIME_LINE" =~ ^[0-9]{1,3}$ ]] || fail "wasmtime must be a major version number"
 
       - name: Notify running
         run: |
-          AUD="${CALLBACK_URL%/api/v1/hooks/build}"; TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${AUD%/}" | jq -r .value) || TOKEN=""
-          curl -sf -X POST "$CALLBACK_URL" \
-            -H "Authorization: Bearer $TOKEN" \
-            -H "Content-Type: application/json" \
-            -d '{
-              "build_id": "${{ inputs.build_id }}",
-              "status": "running",
-              "run_id": ${{ github.run_id }},
-              "run_url": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-            }' || true
+          AUD="${CALLBACK_URL%/api/v1/hooks/build}"
+          TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${AUD%/}" | jq -r .value) || TOKEN=""
+          jq -n --arg b "$BUILD_ID" --argjson r "$RUN_ID" --arg u "$RUN_URL" \
+            '{build_id: $b, status: "running", run_id: $r, run_url: $u}' \
+          | curl -sf -X POST "$CALLBACK_URL" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d @- || true
 
+  build:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # No id-token: this job runs the adopter's code and must never be able to
+    # prove anything to the control plane.
+    permissions:
+      contents: read
+      packages: read
+    steps:
       - name: Pull builder image & checkout (parallel)
-        id: pull
         env:
           CLONE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ inputs.repo_url }}
-          COMMIT: ${{ inputs.commit }}
+          ACTOR: ${{ github.actor }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin 2>/dev/null
+          BUILDER_TAG="ghcr.io/privasys/reproducible-app-builder:wasmtime-$WASMTIME_LINE"
+          printf '%s' "$CLONE_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin 2>/dev/null
           docker pull "$BUILDER_TAG" &
           PULL_PID=$!
           # The token rides an HTTP header for these commands only, never
@@ -91,19 +116,11 @@ jobs:
             echo "::error::no builder image for wasmtime $WASMTIME_LINE ($BUILDER_TAG)"
             exit 1
           fi
-          # Which builder produced this output: the tag moves, so the pinned
-          # digest is the only honest way to name the toolchain. Every step
-          # below runs that exact digest, never the tag.
-          BUILDER=$(docker inspect --format='{{index .RepoDigests 0}}' "$BUILDER_TAG")
-          FORK_TAG=$(docker run --rm "$BUILDER" cat /usr/local/share/enclave-os-wasm-compile/wasmtime-fork-tag 2>/dev/null || echo unknown)
-          echo "builder=$BUILDER" >> "$GITHUB_OUTPUT"
-          echo "fork_tag=$FORK_TAG" >> "$GITHUB_OUTPUT"
-          echo "BUILDER=$BUILDER" >> "$GITHUB_ENV"
-          echo "Builder: $BUILDER (wasmtime $WASMTIME_LINE, fork $FORK_TAG)"
+          echo "BUILDER=$(docker inspect --format='{{index .RepoDigests 0}}' "$BUILDER_TAG")" >> "$GITHUB_ENV"
 
       - name: Build WASM component
         run: |
-          docker run --rm -v "${{ github.workspace }}/app:/work" -w /work \
+          docker run --rm -v "$GITHUB_WORKSPACE/app:/work" -w /work \
             "$BUILDER" \
             sh -c '
               if cargo component build --release 2>&1; then
@@ -118,125 +135,154 @@ jobs:
               fi
             '
 
-      - name: Find .wasm artifact
-        id: find-wasm
-        working-directory: app
+      - name: Take the .wasm under a fixed name
         run: |
-          WASM_FILE=$(find target -name '*.wasm' -path '*/release/*' -not -path '*/deps/*' -not -name '*.d' 2>/dev/null | head -1)
-          if [ -z "$WASM_FILE" ]; then
-            echo "::error::No .wasm file found in release output"
-            exit 1
-          fi
-          echo "wasm_file=$WASM_FILE" >> "$GITHUB_OUTPUT"
+          # The file name comes from the adopter's build: it is checked and
+          # copied, never pasted into a script.
+          WASM_FILE=$(cd app && find target -name '*.wasm' -path '*/release/*' -not -path '*/deps/*' -not -name '*.d' 2>/dev/null | head -1)
+          [ -n "$WASM_FILE" ] || { echo "::error::No .wasm file found in release output"; exit 1; }
+          [[ "$WASM_FILE" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::the .wasm path has unexpected characters"; exit 1; }
+          mkdir -p out
+          cp -- "app/$WASM_FILE" out/app.wasm
           echo "Found: $WASM_FILE"
 
       - name: Inject WIT doc comments
-        id: inject-docs
         run: |
-          # Find the wit/ directory in the repo root (standard convention)
-          WIT_DIR="${{ github.workspace }}/app/wit"
-          if [ ! -d "$WIT_DIR" ]; then
+          if [ ! -d app/wit ]; then
             echo "No wit/ directory found — skipping doc injection"
             exit 0
           fi
-          echo "Injecting WIT docs from $WIT_DIR into ${{ steps.find-wasm.outputs.wasm_file }}"
           docker run --rm \
-            -v "${{ github.workspace }}/app:/work" \
-            -v "${{ github.workspace }}:/out" \
-            -w /work \
+            -v "$GITHUB_WORKSPACE/app:/work:ro" \
+            -v "$GITHUB_WORKSPACE/out:/out" \
             "$BUILDER" \
-            python3 /usr/local/bin/inject-wit-docs.py /work/wit "/work/${{ steps.find-wasm.outputs.wasm_file }}" --output-json /out/docs.json
+            python3 /usr/local/bin/inject-wit-docs.py /work/wit /out/app.wasm --output-json /out/docs.json
 
-      - name: AOT compile to .cwasm
+      - name: Hand the .wasm to the compile job
+        uses: actions/upload-artifact@v7
+        with:
+          name: source-wasm
+          path: out/
+          retention-days: 1
+
+  compile:
+    needs: [check, build]
+    # Runs whenever the inputs were good, so it alone reports a failure too.
+    if: always() && needs.check.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+      packages: read
+    steps:
+      - name: Take the .wasm from the build job
+        if: needs.build.result == 'success'
+        uses: actions/download-artifact@v7
+        with:
+          name: source-wasm
+          path: in
+
+      - name: Check the .wasm
+        if: needs.build.result == 'success'
         run: |
-          docker run --rm \
-            -v "${{ github.workspace }}/app:/work" \
-            -v "${{ github.workspace }}:/out" \
-            -w /work \
-            "$BUILDER" \
-            enclave-os-wasm-compile "/work/${{ steps.find-wasm.outputs.wasm_file }}" -o /out/output.cwasm
+          fail() { echo "::error::$1"; exit 1; }
+          [ -f in/app.wasm ] || fail "the build job handed over no app.wasm"
+          SIZE=$(stat -c%s in/app.wasm)
+          [ "$SIZE" -le "$MAX_WASM_BYTES" ] || fail "app.wasm is larger than $MAX_WASM_BYTES bytes"
+          [ "$(head -c 4 in/app.wasm | od -An -tx1 | tr -d ' \n')" = "0061736d" ] || fail "app.wasm is not WebAssembly"
+          if [ -f in/docs.json ]; then
+            [ "$(stat -c%s in/docs.json)" -le 1048576 ] || fail "docs.json is larger than 1 MiB"
+            jq -e . in/docs.json >/dev/null || fail "docs.json is not JSON"
+          fi
+          echo "WASM_HASH=$(sha256sum in/app.wasm | cut -d' ' -f1)" >> "$GITHUB_ENV"
 
-      - name: Upload .cwasm artifact
+      - name: Compile to .cwasm with the pinned builder
+        if: needs.build.result == 'success'
+        env:
+          PULL_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          # The builder is resolved here, not taken from the build job.
+          BUILDER_TAG="ghcr.io/privasys/reproducible-app-builder:wasmtime-$WASMTIME_LINE"
+          printf '%s' "$PULL_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin 2>/dev/null
+          docker pull "$BUILDER_TAG" >/dev/null
+          BUILDER=$(docker inspect --format='{{index .RepoDigests 0}}' "$BUILDER_TAG")
+          FORK_TAG=$(docker run --rm "$BUILDER" cat /usr/local/share/enclave-os-wasm-compile/wasmtime-fork-tag 2>/dev/null || echo unknown)
+          mkdir -p out
+          docker run --rm --network none \
+            -v "$GITHUB_WORKSPACE/in:/in:ro" \
+            -v "$GITHUB_WORKSPACE/out:/out" \
+            "$BUILDER" \
+            enclave-os-wasm-compile /in/app.wasm -o /out/output.cwasm
+          cp in/app.wasm out/app.wasm
+          {
+            echo "BUILDER=$BUILDER"
+            echo "FORK_TAG=$FORK_TAG"
+            echo "CWASM_HASH=$(sha256sum out/output.cwasm | cut -d' ' -f1)"
+            echo "CWASM_SIZE=$(stat -c%s out/output.cwasm)"
+          } >> "$GITHUB_ENV"
+
+      - name: Upload the .cwasm (and the .wasm it was compiled from)
+        if: needs.build.result == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: cwasm-${{ inputs.build_id }}
-          path: output.cwasm
+          path: |
+            out/output.cwasm
+            out/app.wasm
           # 90 days is the maximum GitHub allows on a public repository. The
           # artifact still needs a login to download, so the durable record of
           # what was built is the step summary below, not this file.
           retention-days: 90
 
-      - name: Compute SHA-256
-        id: hash
+      - name: Summary
+        if: needs.build.result == 'success'
         run: |
-          HASH=$(sha256sum output.cwasm | cut -d' ' -f1)
-          SIZE=$(stat -c%s output.cwasm)
-          echo "hash=$HASH" >> "$GITHUB_OUTPUT"
-          echo "size=$SIZE" >> "$GITHUB_OUTPUT"
-          echo "SHA-256: $HASH  Size: $SIZE bytes"
+          echo "SHA-256: $CWASM_HASH  Size: $CWASM_SIZE bytes"
           # The summary is the page a reader lands on, so it states what was
           # built, from what, and with which toolchain. The SHA-256 below is
-          # the value attested as OID 3.2 on the running app's certificate:
-          # anyone can compare the two without trusting this log.
+          # the value attested on the running app's certificate: anyone can
+          # compare the two without trusting this log.
           {
             echo "## Reproducible build"
             echo ""
             echo "| Field | Value |"
             echo "|-------|-------|"
-            echo "| **Repository** | [${{ inputs.repo_url }}](https://github.com/${{ inputs.repo_url }}) |"
-            echo "| **Commit** | [${{ inputs.commit }}](https://github.com/${{ inputs.repo_url }}/commit/${{ inputs.commit }}) |"
-            echo "| **WASM module SHA-256** | \`$HASH\` |"
-            echo "| **Size** | $SIZE bytes |"
-            echo "| **Wasmtime** | $WASMTIME_LINE (Privasys fork \`${{ steps.pull.outputs.fork_tag }}\`) |"
-            echo "| **Builder image** | \`${{ steps.pull.outputs.builder }}\` |"
+            echo "| **Repository** | [$REPO](https://github.com/$REPO) |"
+            echo "| **Commit** | [$COMMIT](https://github.com/$REPO/commit/$COMMIT) |"
+            echo "| **WASM module SHA-256** | \`$CWASM_HASH\` |"
+            echo "| **Size** | $CWASM_SIZE bytes |"
+            echo "| **Compiled from .wasm SHA-256** | \`$WASM_HASH\` |"
+            echo "| **Wasmtime** | $WASMTIME_LINE (Privasys fork \`$FORK_TAG\`) |"
+            echo "| **Builder image** | \`$BUILDER\` |"
             echo ""
             echo "The SHA-256 above is the workload hash attested by the enclave"
-            echo "(OID 1.3.6.1.4.1.65230.4.2) when this build runs."
+            echo "(OID 1.3.6.1.4.1.65230.4.2) when this build runs. The compile ran"
+            echo "on a runner that never ran the adopter's code."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Notify success
-        if: success()
+        if: needs.build.result == 'success' && success()
         run: |
-          ARTIFACT_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          DOCS_FILE="${{ github.workspace }}/docs.json"
-          python3 -c "
-          import json, sys
-          payload = {
-              'build_id': '${{ inputs.build_id }}',
-              'status': 'success',
-              'run_id': ${{ github.run_id }},
-              'run_url': '$ARTIFACT_URL',
-              'cwasm_hash': '${{ steps.hash.outputs.hash }}',
-              'cwasm_size': ${{ steps.hash.outputs.size }},
-              'wasmtime_line': '${{ env.WASMTIME_LINE }}',
-              'builder_image': '${{ steps.pull.outputs.builder }}'
-          }
-          docs_file = '$DOCS_FILE'
-          try:
-              with open(docs_file) as f:
-                  payload['docs'] = json.load(f)
-          except FileNotFoundError:
-              pass
-          json.dump(payload, sys.stdout, ensure_ascii=False)
-          " > /tmp/callback.json
+          # docs.json is read as a file (--slurpfile): up to 1 MiB would not fit
+          # in one command-line argument.
+          [ -f in/docs.json ] || echo 'null' > in/docs.json
+          jq -n --arg b "$BUILD_ID" --argjson r "$RUN_ID" --arg u "$RUN_URL" \
+                --arg h "$CWASM_HASH" --argjson s "$CWASM_SIZE" --arg l "$WASMTIME_LINE" \
+                --arg i "$BUILDER" --arg w "$WASM_HASH" --slurpfile d in/docs.json \
+            '{build_id: $b, status: "success", run_id: $r, run_url: $u, cwasm_hash: $h,
+              cwasm_size: $s, wasmtime_line: $l, builder_image: $i, wasm_hash: $w}
+             + (if $d[0] == null then {} else {docs: $d[0]} end)' > /tmp/callback.json
           cat /tmp/callback.json
-          AUD="${CALLBACK_URL%/api/v1/hooks/build}"; TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${AUD%/}" | jq -r .value) || TOKEN=""
-          curl -sf -X POST "$CALLBACK_URL" \
-            -H "Authorization: Bearer $TOKEN" \
-            -H "Content-Type: application/json" \
-            -d @/tmp/callback.json
+          AUD="${CALLBACK_URL%/api/v1/hooks/build}"
+          TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${AUD%/}" | jq -r .value) || TOKEN=""
+          curl -sf -X POST "$CALLBACK_URL" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d @/tmp/callback.json
 
       - name: Notify failure
-        if: failure()
+        if: needs.build.result != 'success' || failure()
         run: |
-          AUD="${CALLBACK_URL%/api/v1/hooks/build}"; TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${AUD%/}" | jq -r .value) || TOKEN=""
-          curl -sf -X POST "$CALLBACK_URL" \
-            -H "Authorization: Bearer $TOKEN" \
-            -H "Content-Type: application/json" \
-            -d '{
-              "build_id": "${{ inputs.build_id }}",
-              "status": "failed",
-              "run_id": ${{ github.run_id }},
-              "run_url": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
-              "error": "Build failed — check the workflow run for details"
-            }' || true
+          AUD="${CALLBACK_URL%/api/v1/hooks/build}"
+          TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${AUD%/}" | jq -r .value) || TOKEN=""
+          jq -n --arg b "$BUILD_ID" --argjson r "$RUN_ID" --arg u "$RUN_URL" \
+            '{build_id: $b, status: "failed", run_id: $r, run_url: $u, error: "Build failed — check the workflow run for details"}' \
+          | curl -sf -X POST "$CALLBACK_URL" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d @-
