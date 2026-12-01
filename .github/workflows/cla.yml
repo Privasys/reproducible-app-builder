@@ -14,6 +14,6 @@ permissions:
 
 jobs:
   cla:
-    uses: Privasys/cla/.github/workflows/check.yml@v1
+    uses: Privasys/cla/.github/workflows/check.yml@47457a03e6e0657fe803ec1e73356619f11140cd # v1
     secrets:
       signatures-token: ${{ secrets.CLA_SIGNATURES_TOKEN }}

@@ -96,7 +96,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Upload the .cwasm (and the .wasm it was compiled from)
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: cwasm-${{ inputs.build_id }}
           path: |

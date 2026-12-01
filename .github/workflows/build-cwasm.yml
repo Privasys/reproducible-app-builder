@@ -138,12 +138,17 @@ jobs:
       - name: Take the .wasm under a fixed name
         run: |
           # The file name comes from the adopter's build: it is checked and
-          # copied, never pasted into a script.
-          WASM_FILE=$(cd app && find target -name '*.wasm' -path '*/release/*' -not -path '*/deps/*' -not -name '*.d' 2>/dev/null | head -1)
+          # copied, never pasted into a script. Only a regular file is taken,
+          # never a symlink (find does not follow links by default, and
+          # -type f leaves them out), so a build cannot point the copy at a
+          # file elsewhere on the runner.
+          [ -d app/target ] && [ ! -L app/target ] || { echo "::error::No release output directory"; exit 1; }
+          WASM_FILE=$(cd app && find target -type f -name '*.wasm' -path '*/release/*' -not -path '*/deps/*' -not -name '*.d' 2>/dev/null | head -1)
           [ -n "$WASM_FILE" ] || { echo "::error::No .wasm file found in release output"; exit 1; }
           [[ "$WASM_FILE" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::the .wasm path has unexpected characters"; exit 1; }
+          [ -f "app/$WASM_FILE" ] && [ ! -L "app/$WASM_FILE" ] || { echo "::error::the .wasm is not a regular file"; exit 1; }
           mkdir -p out
-          cp -- "app/$WASM_FILE" out/app.wasm
+          cp --no-dereference -- "app/$WASM_FILE" out/app.wasm
           echo "Found: $WASM_FILE"
 
       - name: Inject WIT doc comments
@@ -159,7 +164,7 @@ jobs:
             python3 /usr/local/bin/inject-wit-docs.py /work/wit /out/app.wasm --output-json /out/docs.json
 
       - name: Hand the .wasm to the compile job
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: source-wasm
           path: out/
@@ -177,7 +182,7 @@ jobs:
     steps:
       - name: Take the .wasm from the build job
         if: needs.build.result == 'success'
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: source-wasm
           path: in
@@ -224,7 +229,7 @@ jobs:
 
       - name: Upload the .cwasm (and the .wasm it was compiled from)
         if: needs.build.result == 'success'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: cwasm-${{ inputs.build_id }}
           path: |
