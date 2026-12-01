@@ -70,16 +70,23 @@ jobs:
 
       - name: Pull builder image & checkout (parallel)
         id: pull
+        env:
+          CLONE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ inputs.repo_url }}
+          COMMIT: ${{ inputs.commit }}
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin 2>/dev/null
           docker pull "$BUILDER_TAG" &
           PULL_PID=$!
-          git clone --depth 1 --branch "${{ inputs.commit }}" \
-            "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ inputs.repo_url }}.git" app 2>/dev/null \
-          || {
-            git clone "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ inputs.repo_url }}.git" app
-            cd app && git checkout "${{ inputs.commit }}" && cd ..
-          }
+          # The token rides an HTTP header for these commands only, never
+          # app/.git/config, which the tenant's build (build.rs) can read.
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CLONE_TOKEN" | base64 -w0)"
+          git -c http.extraHeader="$auth" clone --depth 1 --branch "$COMMIT" "https://github.com/$REPO.git" app 2>/dev/null \
+          || { git -c http.extraHeader="$auth" clone "https://github.com/$REPO.git" app && git -C app checkout "$COMMIT"; }
+          if grep -rqsF "$CLONE_TOKEN" app/.git; then
+            echo "::error::a credential was left in the clone"
+            exit 1
+          fi
           if ! wait $PULL_PID; then
             echo "::error::no builder image for wasmtime $WASMTIME_LINE ($BUILDER_TAG)"
             exit 1
