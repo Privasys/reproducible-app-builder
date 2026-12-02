@@ -148,7 +148,15 @@ jobs:
           [[ "$WASM_FILE" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::the .wasm path has unexpected characters"; exit 1; }
           [ -f "app/$WASM_FILE" ] && [ ! -L "app/$WASM_FILE" ] || { echo "::error::the .wasm is not a regular file"; exit 1; }
           mkdir -p out
-          cp --no-dereference -- "app/$WASM_FILE" out/app.wasm
+          # The build ran as root in its container and may leave the file
+          # readable by root only, so a container copies it too. It sees the
+          # app read-only and nothing else of the runner, so no link in the
+          # build output can reach a file of the runner.
+          docker run --rm --network none \
+            -v "$GITHUB_WORKSPACE/app:/work:ro" \
+            -v "$GITHUB_WORKSPACE/out:/out" \
+            "$BUILDER" \
+            install -m 0644 -- "/work/$WASM_FILE" /out/app.wasm
           echo "Found: $WASM_FILE"
 
       - name: Inject WIT doc comments
