@@ -66,7 +66,7 @@ jobs:
           AUD="${CALLBACK_URL%/api/v1/hooks/build}"
           TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${AUD%/}" | jq -r .value) || fail "no OIDC token"
           mkdir -p in
-          curl -sf --max-filesize "$MAX_WASM_BYTES" -H "Authorization: Bearer $TOKEN" \
+          curl -sf --retry 12 --retry-delay 5 --max-filesize "$MAX_WASM_BYTES" -H "Authorization: Bearer $TOKEN" \
             -o in/app.wasm "$CALLBACK_URL/$BUILD_ID/wasm" || fail "the control plane did not hand over the .wasm"
           [ "$(sha256sum in/app.wasm | cut -d' ' -f1)" = "$WASM_SHA256" ] || fail "the .wasm does not have the expected SHA-256"
           [ "$(head -c 4 in/app.wasm | od -An -tx1 | tr -d ' \n')" = "0061736d" ] || fail "the file is not WebAssembly"
@@ -131,7 +131,7 @@ jobs:
               cwasm_size: $s, wasmtime_line: $l, builder_image: $i, wasm_hash: $w}' > /tmp/callback.json
           AUD="${CALLBACK_URL%/api/v1/hooks/build}"
           TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${AUD%/}" | jq -r .value) || TOKEN=""
-          curl -sf -X POST "$CALLBACK_URL" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d @/tmp/callback.json
+          curl -sf --retry 12 --retry-delay 5 -X POST "$CALLBACK_URL" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d @/tmp/callback.json
 
       - name: Notify failure
         # Only once the inputs are known good: never send the run's proof to a
@@ -142,4 +142,4 @@ jobs:
           TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${AUD%/}" | jq -r .value) || TOKEN=""
           jq -n --arg b "$BUILD_ID" --argjson r "$RUN_ID" --arg u "$RUN_URL" \
             '{build_id: $b, status: "failed", run_id: $r, run_url: $u, error: "Compile failed — check the workflow run for details"}' \
-          | curl -sf -X POST "$CALLBACK_URL" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d @-
+          | curl -sf --retry 12 --retry-delay 5 -X POST "$CALLBACK_URL" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d @-

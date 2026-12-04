@@ -82,7 +82,7 @@ jobs:
           TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${AUD%/}" | jq -r .value) || TOKEN=""
           jq -n --arg b "$BUILD_ID" --argjson r "$RUN_ID" --arg u "$RUN_URL" \
             '{build_id: $b, status: "running", run_id: $r, run_url: $u}' \
-          | curl -sf -X POST "$CALLBACK_URL" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d @- || true
+          | curl -sf --retry 12 --retry-delay 5 -X POST "$CALLBACK_URL" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d @- || true
 
   build:
     needs: check
@@ -289,7 +289,7 @@ jobs:
           cat /tmp/callback.json
           AUD="${CALLBACK_URL%/api/v1/hooks/build}"
           TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${AUD%/}" | jq -r .value) || TOKEN=""
-          curl -sf -X POST "$CALLBACK_URL" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d @/tmp/callback.json
+          curl -sf --retry 12 --retry-delay 5 -X POST "$CALLBACK_URL" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d @/tmp/callback.json
 
       - name: Notify failure
         if: needs.build.result != 'success' || failure()
@@ -298,4 +298,4 @@ jobs:
           TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${AUD%/}" | jq -r .value) || TOKEN=""
           jq -n --arg b "$BUILD_ID" --argjson r "$RUN_ID" --arg u "$RUN_URL" \
             '{build_id: $b, status: "failed", run_id: $r, run_url: $u, error: "Build failed — check the workflow run for details"}' \
-          | curl -sf -X POST "$CALLBACK_URL" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d @-
+          | curl -sf --retry 12 --retry-delay 5 -X POST "$CALLBACK_URL" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d @-

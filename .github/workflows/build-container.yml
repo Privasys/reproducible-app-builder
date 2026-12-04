@@ -69,7 +69,7 @@ jobs:
           TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${AUD%/}" | jq -r .value) || TOKEN=""
           jq -n --arg b "$BUILD_ID" --argjson r "$RUN_ID" --arg u "$RUN_URL" \
             '{build_id: $b, status: "running", run_id: $r, run_url: $u}' \
-          | curl -sf -X POST "$CALLBACK_URL" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d @- || true
+          | curl -sf --retry 12 --retry-delay 5 -X POST "$CALLBACK_URL" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d @- || true
 
       - name: Checkout app repository
         env:
@@ -144,7 +144,7 @@ jobs:
           jq -n --arg b "$BUILD_ID" --argjson r "$RUN_ID" --arg u "$RUN_URL" \
             --arg i "ghcr.io/privasys/apps/$APP_NAME:$COMMIT@$DIGEST" \
             '{build_id: $b, status: "success", run_id: $r, run_url: $u, container_image: $i}' \
-          | curl -sf -X POST "$CALLBACK_URL" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d @-
+          | curl -sf --retry 12 --retry-delay 5 -X POST "$CALLBACK_URL" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d @-
 
       - name: Notify failure
         # Refused inputs are reported to nobody: the address may be one of them.
@@ -154,4 +154,4 @@ jobs:
           TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${AUD%/}" | jq -r .value) || TOKEN=""
           jq -n --arg b "$BUILD_ID" --argjson r "$RUN_ID" --arg u "$RUN_URL" \
             '{build_id: $b, status: "failed", run_id: $r, run_url: $u, error: "Container build failed - check the workflow run for details"}' \
-          | curl -sf -X POST "$CALLBACK_URL" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d @- || true
+          | curl -sf --retry 12 --retry-delay 5 -X POST "$CALLBACK_URL" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d @- || true
