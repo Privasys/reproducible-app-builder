@@ -12,9 +12,9 @@
 # against; build-image.yml builds every supported line as a matrix and tags
 # the images :wasmtime-<major>.
 #
-#   docker build --secret id=github_token,env=GH_PAT \
-#     --build-arg WASMTIME_FORK_TAG=privasys-v0.3.0 \
-#     -t ghcr.io/privasys/reproducible-app-builder:wasmtime-48 .
+#   docker build --build-arg WASMTIME_FORK_TAG=privasys-v0.4.1 \
+#     --build-arg PIN_X86_64_V3=1 --build-arg RUST_TOOLCHAIN=1.100.1 \
+#     -t ghcr.io/privasys/reproducible-app-builder:wasmtime-51 .
 
 # The default is the fork tag compile/Cargo.toml pins, so a plain build
 # reproduces the manifest as committed.

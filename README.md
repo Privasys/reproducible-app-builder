@@ -45,11 +45,12 @@ A precompiled `.cwasm` only loads on the wasmtime release (and engine configurat
 | Image | Wasmtime | Privasys fork tag |
 |-------|----------|-------------------|
 | `ghcr.io/privasys/reproducible-app-builder:wasmtime-47` | 47 | `privasys-v0.2.0` |
-| `ghcr.io/privasys/reproducible-app-builder:wasmtime-48` (also `:latest`) | 48 | `privasys-v0.3.0` |
+| `ghcr.io/privasys/reproducible-app-builder:wasmtime-48` | 48 | `privasys-v0.3.0` |
+| `ghcr.io/privasys/reproducible-app-builder:wasmtime-51` (also `:latest`) | 51 | `privasys-v0.4.1` |
 
-`build-image.yml` builds them as a matrix on push to `main` when files in `compile/`, `scripts/`, `Dockerfile` or the workflow change. The `Dockerfile` takes the fork tag as the `WASMTIME_FORK_TAG` build argument and substitutes it into `compile/Cargo.toml`; the image records it in `/usr/local/share/enclave-os-wasm-compile/wasmtime-fork-tag` and in the `org.privasys.wasmtime-fork-tag` label. A build run pins the image by digest and names both in its summary. Each image contains:
+`build-image.yml` runs only when dispatched, and builds only the lines named in its `lines` input: rebuilding a line gives new workload digests for the apps built after, so a line is rebuilt on purpose only. Line 51 compiles for a fixed x86-64-v3 CPU, builds `--locked` from `compile/locks/privasys-v0.4.1.lock` with Rust 1.100.1, so its builds reproduce; lines 47 and 48 follow Rust stable and have no lockfile. The `Dockerfile` takes the fork tag as the `WASMTIME_FORK_TAG` build argument and substitutes it into `compile/Cargo.toml`; the image records it in `/usr/local/share/enclave-os-wasm-compile/wasmtime-fork-tag` and in the `org.privasys.wasmtime-fork-tag` label. A build run pins the image by digest and names both in its summary. Each image contains:
 
-- Rust stable toolchain with `wasm32-wasip1` and `wasm32-wasip2` targets
+- Rust toolchain (pinned for line 51, stable for the older lines) with `wasm32-wasip1` and `wasm32-wasip2` targets
 - `cargo-component` for building WASM components
 - `enclave-os-wasm-compile` for AOT compilation
 - Python 3 for the WIT doc injection script
