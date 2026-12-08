@@ -25,7 +25,15 @@ FROM rust:1.87-bookworm AS build
 # set by build-image.yml for the wasmtime 51 line.
 ARG PIN_X86_64_V3=
 ARG WASMTIME_FORK_TAG
-RUN rustup update stable && rustup default stable
+# The compiler's Rust toolchain. RUST_TOOLCHAIN pins an exact release (set
+# by build-image.yml for the lines that have one); empty follows stable, as
+# the older lines always did.
+ARG RUST_TOOLCHAIN=
+RUN if [ -n "$RUST_TOOLCHAIN" ]; then \
+      rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"; \
+    else \
+      rustup update stable && rustup default stable; \
+    fi
 
 # Install wasm targets
 RUN rustup target add wasm32-wasip1 wasm32-wasip2
@@ -44,11 +52,19 @@ WORKDIR /compiler
 RUN sed -i -E "s/tag = \"privasys-v[^\"]+\"/tag = \"${WASMTIME_FORK_TAG}\"/" Cargo.toml \
     && test "$(grep -c 'tag = "privasys-v' Cargo.toml)" -ge 1 \
     && test "$(grep -c 'tag = "privasys-v' Cargo.toml)" = "$(grep -cF "tag = \"${WASMTIME_FORK_TAG}\"" Cargo.toml)"
-RUN --mount=type=secret,id=github_token \
-    if [ -f /run/secrets/github_token ]; then \
-      git config --global url."https://x-access-token:$(cat /run/secrets/github_token)@github.com/".insteadOf "https://github.com/"; \
-    fi && \
-    CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build --release \
+# A lockfile per fork tag (compile/locks/<tag>.lock) fixes the compiler's
+# dependency versions; with one, the build below is --locked.
+# A pinned toolchain without a lock would silently resolve fresh versions:
+# refuse to build.
+RUN if [ -f "locks/${WASMTIME_FORK_TAG}.lock" ]; then \
+      cp "locks/${WASMTIME_FORK_TAG}.lock" Cargo.lock; \
+    elif [ -n "$RUST_TOOLCHAIN" ]; then \
+      echo "RUST_TOOLCHAIN is pinned but compile/locks/${WASMTIME_FORK_TAG}.lock is missing" >&2; exit 1; \
+    fi
+# The Privasys wasmtime fork is public: no credential is needed (none is
+# written into a layer the build cache keeps).
+RUN CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build --release \
+      $( [ -f Cargo.lock ] && echo --locked ) \
       $( [ "$PIN_X86_64_V3" = "1" ] && echo --features pin-x86-64-v3 )
 
 # ---------------------------------------------------------------------------

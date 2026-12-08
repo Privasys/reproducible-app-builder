@@ -86,13 +86,18 @@ fn build_engine_config() -> Config {
     // ── No CoW / no disk-backed images ─────────────────────────
     config.memory_init_cow(false);
 
-    // ── Fixed CPU target (x86-64-v3), wasmtime 51 line only ────
+    // ── wasmtime 51 line only: fixed CPU target and the runtime's stack ──
     // Compile for a fixed feature set every SGX host of the fleet has,
     // not for the build machine's CPU: the wasmtime 51 runtime refuses a
     // module that needs a CPU feature it cannot confirm (ISA-flags check).
     // MUST stay a subset of what the enclave's CPU-feature cache reports.
     // Enabled by the `pin-x86-64-v3` feature (build-image.yml sets it for
     // line 51), so the compilers of the older lines are unchanged.
+    #[cfg(feature = "pin-x86-64-v3")]
+    {
+        // The same wasm stack limit the enclave engine sets (512 KiB).
+        config.max_wasm_stack(512 * 1024);
+    }
     #[cfg(feature = "pin-x86-64-v3")]
     {
         config

@@ -3,3 +3,5 @@
 LICENSE
 README.md
 SECURITY.md
+compile/Cargo.lock
+compile/target

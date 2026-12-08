@@ -1,11 +1,11 @@
 name: Build & push builder image
 
-# Dispatch only, naming the lines to build. A builder image is not
-# reproducible across rebuilds yet (compile/ has no Cargo.lock and the
-# toolchain follows stable), so rebuilding a line the runtimes use gives a
-# different compiler and new workload digests for every app built after.
-# Never rebuild a line as a side effect: build only the line(s) whose inputs
-# changed, and check that the other lines' digests did not move.
+# Dispatch only, naming the lines to build. Lines 47 and 48 are not
+# reproducible across rebuilds (no lockfile, the toolchain follows stable):
+# rebuilding a line the runtimes use gives a different compiler and new
+# workload digests for every app built after. Line 51 builds --locked with a
+# pinned toolchain. Never rebuild a line as a side effect: build only the
+# line(s) whose inputs changed, and check the other lines' digests.
 on:
   workflow_dispatch:
     inputs:
@@ -34,10 +34,12 @@ jobs:
           # line the runtimes in production run, for callers that name none.
           # pin: compile for a fixed x86-64-v3 CPU (the wasmtime 51 runtime
           # checks CPU features on load); the older lines stay as they were.
+          # rust_toolchain pins the compiler's Rust release; a line with one
+          # also has compile/locks/<fork_tag>.lock (built --locked).
           ALL: >-
-            [{"line":"47","fork_tag":"privasys-v0.2.0","latest":false,"pin":""},
-             {"line":"48","fork_tag":"privasys-v0.3.0","latest":true,"pin":""},
-             {"line":"51","fork_tag":"privasys-v0.4.0","latest":false,"pin":"1"}]
+            [{"line":"47","fork_tag":"privasys-v0.2.0","latest":false,"pin":"","rust_toolchain":""},
+             {"line":"48","fork_tag":"privasys-v0.3.0","latest":true,"pin":"","rust_toolchain":""},
+             {"line":"51","fork_tag":"privasys-v0.4.1","latest":false,"pin":"1","rust_toolchain":"1.100.1"}]
         run: |
           set -euo pipefail
           [[ "$LINES" =~ ^[0-9]{1,3}(,[0-9]{1,3})*$ ]] || { echo "::error::lines must be like 51 or 48,51"; exit 1; }
@@ -77,8 +79,7 @@ jobs:
           build-args: |
             WASMTIME_FORK_TAG=${{ matrix.fork_tag }}
             PIN_X86_64_V3=${{ matrix.pin }}
-          secrets: |
-            github_token=${{ secrets.GH_PAT }}
+            RUST_TOOLCHAIN=${{ matrix.rust_toolchain }}
           tags: |
             ${{ env.IMAGE }}:wasmtime-${{ matrix.line }}
             ${{ env.IMAGE }}:wasmtime-${{ matrix.line }}-${{ github.sha }}
@@ -99,4 +100,5 @@ jobs:
             echo "| **Wasmtime fork tag** | \`${{ matrix.fork_tag }}\` |"
             echo "| **Also :latest** | ${{ matrix.latest }} |"
             echo "| **CPU target** | ${{ matrix.pin == '1' && 'x86-64-v3' || 'build machine' }} |"
+            echo "| **Rust toolchain** | ${{ matrix.rust_toolchain || 'stable (unpinned)' }} |"
           } >> "$GITHUB_STEP_SUMMARY"
