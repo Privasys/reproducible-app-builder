@@ -86,6 +86,30 @@ fn build_engine_config() -> Config {
     // ── No CoW / no disk-backed images ─────────────────────────
     config.memory_init_cow(false);
 
+    // ── Fixed CPU target (x86-64-v3), wasmtime 51 line only ────
+    // Compile for a fixed feature set every SGX host of the fleet has,
+    // not for the build machine's CPU: the wasmtime 51 runtime refuses a
+    // module that needs a CPU feature it cannot confirm (ISA-flags check).
+    // MUST stay a subset of what the enclave's CPU-feature cache reports.
+    // Enabled by the `pin-x86-64-v3` feature (build-image.yml sets it for
+    // line 51), so the compilers of the older lines are unchanged.
+    #[cfg(feature = "pin-x86-64-v3")]
+    {
+        config
+            .target("x86_64-unknown-linux-gnu")
+            .expect("x86_64-unknown-linux-gnu is a supported target");
+        for flag in [
+            "has_cmpxchg16b", "has_sse3", "has_ssse3", "has_sse41", "has_sse42",
+            "has_popcnt", "has_avx", "has_avx2", "has_fma", "has_bmi1", "has_bmi2",
+            "has_lzcnt",
+        ] {
+            // SAFETY: only enables x86-64-v3 ISA flags, all present on the hosts.
+            unsafe {
+                config.cranelift_flag_enable(flag);
+            }
+        }
+    }
+
     // ── Optimization level ─────────────────────────────────────
     // Use Speed for AOT — compilation time is not a concern on the
     // host, and the generated code runs faster inside the enclave.

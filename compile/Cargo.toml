@@ -27,3 +27,8 @@ wasmtime = { git = "https://github.com/Privasys/wasmtime", tag = "privasys-v0.2.
 ] }
 
 clap = { version = "4", features = ["derive"] }
+
+[features]
+# Compile for a fixed x86-64-v3 CPU instead of the build machine's
+# (build-image.yml enables it for the wasmtime 51 line).
+pin-x86-64-v3 = []

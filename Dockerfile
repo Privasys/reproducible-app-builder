@@ -21,6 +21,9 @@
 ARG WASMTIME_FORK_TAG=privasys-v0.2.0
 
 FROM rust:1.87-bookworm AS build
+# "1" builds the compiler for a fixed x86-64-v3 CPU (feature pin-x86-64-v3);
+# set by build-image.yml for the wasmtime 51 line.
+ARG PIN_X86_64_V3=
 ARG WASMTIME_FORK_TAG
 RUN rustup update stable && rustup default stable
 
@@ -45,7 +48,8 @@ RUN --mount=type=secret,id=github_token \
     if [ -f /run/secrets/github_token ]; then \
       git config --global url."https://x-access-token:$(cat /run/secrets/github_token)@github.com/".insteadOf "https://github.com/"; \
     fi && \
-    CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build --release
+    CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build --release \
+      $( [ "$PIN_X86_64_V3" = "1" ] && echo --features pin-x86-64-v3 )
 
 # ---------------------------------------------------------------------------
 # Runtime image — slim, with only what's needed to build adopter apps
@@ -53,6 +57,8 @@ RUN --mount=type=secret,id=github_token \
 FROM rust:1.87-slim-bookworm
 ARG WASMTIME_FORK_TAG
 LABEL org.privasys.wasmtime-fork-tag="${WASMTIME_FORK_TAG}"
+ARG PIN_X86_64_V3=
+LABEL org.privasys.cpu-target="${PIN_X86_64_V3:+x86-64-v3}"
 
 # Install git (needed for cargo to fetch dependencies) and minimal tools
 RUN apt-get update && apt-get install -y --no-install-recommends \
