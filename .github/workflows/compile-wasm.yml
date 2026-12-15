@@ -95,6 +95,22 @@ jobs:
             echo "CWASM_SIZE=$(stat -c%s out/output.cwasm)"
           } >> "$GITHUB_ENV"
 
+      - name: Take the builder's own scripts (this repository, this commit)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: builder-scripts
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - name: Take the usage-insights block out before AOT
+        run: |
+          # A .cwasm keeps no custom sections: the enclave gets the block from
+          # the control plane and attests its digest (OID 1.3.6.1.4.1.65230.4.4),
+          # and the owner's version approval names the same digest. Read from the
+          # exact .wasm compiled above; a second section refuses the build.
+          python3 builder-scripts/scripts/extract-insights.py in/app.wasm out >> "$GITHUB_ENV"
+
       - name: Upload the .cwasm (and the .wasm it was compiled from)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -102,6 +118,7 @@ jobs:
           path: |
             out/output.cwasm
             out/app.wasm
+            out/insights.bin
           retention-days: 90
 
       - name: Summary
@@ -114,6 +131,7 @@ jobs:
             echo "| **Compiled from .wasm SHA-256** | \`$WASM_SHA256\` |"
             echo "| **WASM module SHA-256** | \`$CWASM_HASH\` |"
             echo "| **Size** | $CWASM_SIZE bytes |"
+            echo "| **Usage-insights digest (OID 4.4)** | \`$INSIGHTS_DIGEST\` ($INSIGHTS_SIZE bytes; 0 = none) |"
             echo "| **Wasmtime** | $WASMTIME_LINE (Privasys fork \`$FORK_TAG\`) |"
             echo "| **Builder image** | \`$BUILDER\` |"
             echo ""
@@ -124,11 +142,15 @@ jobs:
       - name: Notify success
         if: success()
         run: |
+          INSIGHTS_B64=""
+          [ -f out/insights.bin ] && INSIGHTS_B64=$(base64 -w0 out/insights.bin)
           jq -n --arg b "$BUILD_ID" --argjson r "$RUN_ID" --arg u "$RUN_URL" \
                 --arg h "$CWASM_HASH" --argjson s "$CWASM_SIZE" --arg l "$WASMTIME_LINE" \
                 --arg i "$BUILDER" --arg w "$WASM_SHA256" \
+                --arg ih "$INSIGHTS_DIGEST" --arg ib "$INSIGHTS_B64" \
             '{build_id: $b, status: "success", run_id: $r, run_url: $u, cwasm_hash: $h,
-              cwasm_size: $s, wasmtime_line: $l, builder_image: $i, wasm_hash: $w}' > /tmp/callback.json
+              cwasm_size: $s, wasmtime_line: $l, builder_image: $i, wasm_hash: $w,
+              insights_digest: $ih} + (if $ib == "" then {} else {insights: $ib} end)' > /tmp/callback.json
           AUD="${CALLBACK_URL%/api/v1/hooks/build}"
           TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${AUD%/}" | jq -r .value) || TOKEN=""
           curl -sf --retry 12 --retry-delay 5 -X POST "$CALLBACK_URL" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d @/tmp/callback.json
